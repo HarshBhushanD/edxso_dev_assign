@@ -15,4 +15,4 @@ This document tracks AI assistant usage during the EDXSO DevSecOps assignment: t
 ## Verification Policy
 - No real credentials, tokens, or secrets are committed to Git; `.env.example` contains placeholders only and is actively scanned by Gitleaks (no path allowlist exception).
 - All business-critical claims are backed by real executed tests/scripts recorded in [docs/findings.md](docs/findings.md) and [docs/load-test-report.md](docs/load-test-report.md).
-- Brief timeline wording for `10:05`, `12:40`, `13:30` and the exact Friday incident date remain marked for verbatim confirmation against the original PDF.
+- Timeline events (`10:05`, `10:20`, `12:40`, `13:30`, `14:10` IST), 2 h 20 min detection gap, manual Friday deploy contributing cause, and 312 failed generations are recorded in [docs/postmortem.md](docs/postmortem.md).

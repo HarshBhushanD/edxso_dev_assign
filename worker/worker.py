@@ -1,10 +1,20 @@
 import logging
 import os
+import shutil
 import socket
 import threading
 import time
+from pathlib import Path
+from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from prometheus_client import start_http_server
+# Ensure PROMETHEUS_MULTIPROC_DIR is set before importing prometheus_client metrics
+# so forked RQ work-horse processes report job counters and histograms to :9101.
+_multiproc_dir = Path(os.environ.setdefault("PROMETHEUS_MULTIPROC_DIR", "/tmp/edxso_prom_worker"))
+if _multiproc_dir.exists():
+    shutil.rmtree(_multiproc_dir, ignore_errors=True)
+_multiproc_dir.mkdir(parents=True, exist_ok=True)
+
+from prometheus_client import CollectorRegistry, make_wsgi_app, multiprocess
 from rq import Worker
 
 from app.core.config import get_settings
@@ -13,6 +23,20 @@ from app.services.queue import get_redis
 from worker.metrics import WORKER_HEARTBEAT_TS
 
 logger = logging.getLogger("worker")
+
+
+class _QuietHandler(WSGIRequestHandler):
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        return
+
+
+def _start_multiproc_metrics_server(port: int) -> None:
+    registry = CollectorRegistry()
+    multiprocess.MultiProcessCollector(registry)
+    app = make_wsgi_app(registry)
+    server = make_server("0.0.0.0", port, app, handler_class=_QuietHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
 
 
 def _heartbeat_loop(worker_id: str, stop_event: threading.Event, interval: int = 5) -> None:
@@ -36,8 +60,8 @@ def main() -> None:
 
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     metrics_port = int(os.environ.get("WORKER_METRICS_PORT", "9101"))
-    start_http_server(metrics_port)
-    logger.info("Worker metrics server listening on :%d (worker_id=%s)", metrics_port, worker_id)
+    _start_multiproc_metrics_server(metrics_port)
+    logger.info("Worker multiprocess metrics server listening on :%d (worker_id=%s)", metrics_port, worker_id)
 
     stop_event = threading.Event()
     hb_thread = threading.Thread(

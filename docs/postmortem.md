@@ -8,25 +8,27 @@
 ---
 
 ## 1. Executive Summary
-During the Friday incident window (**10:20–14:10 IST**), the deployed frontend called a `localhost` API address rather than the production origin/relative `/api/` path, while **312 failed generations** occurred across the affected window. Because browsers resolve `localhost` to each user's own machine, those client requests never reached the production backend — leaving server-side HTTP 5xx rates and API dashboards flat and prolonging detection. Separately, failed generation jobs during 10:20–14:10 IST required ledger-level reconciliation so affected users are refunded strictly once per `job_id`.
+On Friday morning, a new frontend version was **deployed manually at 10:05 IST** calling `http://localhost:8000/api` instead of the production API path. Between **10:20 and 14:10 IST**, sign-ups continued while every Generate Video click failed and credits were still deducted across **312 failed generations**. Because browsers resolve `localhost` to each user's own machine, those client requests never reached the production backend — leaving server-side HTTP 5xx rates flat and causing a **2 h 20 min detection gap (10:20 to 12:40 IST)** until the first customer complaint arrived on WhatsApp.
 
 ## 2. Explicit Assumption About the Brief
-> **Key Assumption:** A browser request sent to `http://localhost:...` cannot itself reach our production server or deduct credits from the production database. Therefore, credit deductions observed across the **312 failed generations** in the **10:20–14:10 IST** window must have occurred through a **separate path** (for example: cached/older frontend clients still hitting the real API, mobile/API callers, a split-deploy where only one route broke, or downstream worker failures after a job was validly accepted). Our refund plan ([refund-plan.md](refund-plan.md) and [scripts/refund_plan.sql](../scripts/refund_plan.sql)) queries **actual ledger deductions (`capture` entries without `release`/`refund`) in IST (`+05:30`)** rather than blindly refunding every failed request attempt.
+> **Key Assumption:** A browser request sent to `http://localhost:8000/api` cannot itself reach our production server or deduct credits from the production database. Therefore, credit deductions observed across the **312 failed generations** in the **10:20–14:10 IST** window must have occurred through a **separate path** (for example: cached/older frontend clients still hitting the real API, mobile/API callers, a split-deploy where only one route broke, or downstream worker failures after a job was validly accepted). Our refund plan ([refund-plan.md](refund-plan.md) and [scripts/refund_plan.sql](../scripts/refund_plan.sql)) queries **actual ledger deductions (`capture` entries without `release`/`refund`) in IST (`+05:30`)** rather than blindly refunding every failed request attempt.
 
 ## 3. Impact
-- **Users:** Users loading the broken frontend bundle could not create new generation jobs (`fetch` failed client-side).
-- **Failed generations:** **312** failed generations reported for the incident window.
+- **Users:** Sign-ups continued, while every Generate Video click failed client-side.
+- **Failed generations:** **312** failed generations between 10:20 and 14:10 IST; credits were not yet refunded at rollback.
+- **Detection time:** **2 h 20 min** (10:20 to 12:40 IST), relying on a customer WhatsApp complaint instead of automated alerting.
+- **Total outage window:** **3 h 50 min** (10:20 to 14:10 IST).
 - **Billing:** Any job that reached the backend via another path, failed after execution, and retained a captured deduction without a release/refund risked overcharging users until reconciled.
 - **Observability:** Server-side error rate alerts did not fire because `localhost`-bound requests never hit Nginx or FastAPI.
-- **Refund scope duration:** 3 hours 50 minutes (**10:20–14:10 IST**).
 
-## 4. Root Cause
+## 4. Root Cause & Contributing Factors
 1. **Unvalidated frontend build configuration:** No CI or build-time gate blocked `localhost` (or loopback/internal URLs) from shipping inside `web/dist/`.
-2. **Absence of client-side synthetic monitoring:** Availability alerts relied exclusively on server-side metrics rather than executing the real user journey in a browser.
-3. **Late-worker / reconciler race condition (subsequently reproduced & fixed):** If the reconciler marked a timed-out job `failed` and released its credit, a late-finishing worker could still capture credits and consume another job's reservation (`capture_credits_for_job` and `worker/tasks.py` now block this).
+2. **Manual Friday frontend deploy (contributing cause):** Deploying manually on a Friday morning bypassed automated build/release checks, rollback discipline, and post-deploy smoke testing.
+3. **Absence of client-side synthetic monitoring:** Availability alerts relied exclusively on server-side metrics rather than executing the real user journey in a browser, creating the **2 h 20 min** detection gap.
+4. **Late-worker / reconciler race condition (subsequently reproduced & fixed):** If the reconciler marked a timed-out job `failed` and released its credit, a late-finishing worker could still capture credits and consume another job's reservation (`capture_credits_for_job` and `worker/tasks.py` now block this).
 
 ## 5. Detection Gap
-Server-side golden signals (request rate, latency, 5xx ratio) only measure traffic that **arrives at the server**. When a frontend misconfiguration sends requests to `localhost`:
+Detection took **2 h 20 min (10:20 to 12:40 IST)** and only happened when a customer complained on WhatsApp. Server-side golden signals (request rate, latency, 5xx ratio) only measure traffic that **arrives at the server**. When a frontend misconfiguration sends requests to `http://localhost:8000/api`:
 - Traffic reaching Nginx stays flat or drops.
 - API HTTP 5xx error rate remains near **`0%`** (confirmed live during our drill in [findings.md](findings.md#sec-001-live-incident-alert-drill-syntheticgeneratecheckfailing)).
 - Health checks hitting `/healthz` or calling `/api/generate` directly continue to pass.
@@ -34,17 +36,14 @@ Server-side golden signals (request rate, latency, 5xx ratio) only measure traff
 The reliable automated detector is a **headless browser probe** loading the deployed page, signing in as a dedicated well-funded account (`probe@example.com`), clicking **Generate**, and verifying a job ID is returned (`synthetic/probe.py` + `SyntheticGenerateCheckFailing` after 2 minutes).
 
 ## 6. Timeline (IST, `+05:30`)
-*(Align the brief-event wording for `10:05`, `12:40`, and `13:30` verbatim against the original PDF before final submission.)*
 
 | Time (IST) | Event |
 | --- | --- |
-| **10:05** | *(From brief — verify exact event wording in the PDF, e.g., deployment/change preceding the outage window.)* |
-| **10:20** | Incident refund window opens; failed generations begin accumulating (totaling **312** failures across the window). |
-| **12:40** | *(From brief — verify exact event wording in the PDF.)* |
-| **13:30** | *(From brief — verify exact event wording in the PDF.)* |
-| **14:10** | Incident refund window closes; affected path remediated and ledger reconciliation initiated for the 312 failed generations. |
-
-*(Removed the ungrounded `13:50` entry from the earlier draft.)*
+| **10:05** | A new frontend version is deployed manually on a Friday morning. |
+| **10:20** | Sign-ups continue, but every Generate Video click fails. Credits are still deducted. |
+| **12:40** | The first customer complaint arrives by WhatsApp. |
+| **13:30** | A developer finds the production frontend calling `http://localhost:8000/api`. |
+| **14:10** | The old version is restored manually. 312 generations failed; credits not yet refunded. |
 
 ## 7. What Went Well / What Didn't
 - **Went well (after remediation):** Atomic `SELECT ... FOR UPDATE` row locking prevents double-spend; unique `(job_id, entry_type)` prevents duplicate reserve/capture/release/refund; late-worker capture after release is now blocked; structured JSON logs carry `request_id`, `job_id`, and `user_id` end to end.

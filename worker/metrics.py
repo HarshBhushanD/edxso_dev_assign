@@ -4,6 +4,7 @@ WORKER_HEARTBEAT_TS = Gauge(
     "edxso_worker_heartbeat_timestamp_seconds",
     "Unix timestamp of the most recent worker heartbeat",
     ["worker_id"],
+    multiprocess_mode="mostrecent",
 )
 
 WORKER_JOBS_COMPLETED_TOTAL = Counter(
@@ -36,4 +37,5 @@ RECONCILER_RELEASED_TOTAL = Counter(
 RECONCILER_LAST_RUN_TS = Gauge(
     "edxso_reconciler_last_run_timestamp_seconds",
     "Unix timestamp of the last completed reconciler sweep",
+    multiprocess_mode="mostrecent",
 )
