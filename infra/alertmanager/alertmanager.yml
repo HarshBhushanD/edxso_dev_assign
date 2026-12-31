@@ -1,0 +1,12 @@
+route:
+  receiver: alert-logger-webhook
+  group_by: ["alertname", "severity"]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 15m
+
+receivers:
+  - name: alert-logger-webhook
+    webhook_configs:
+      - url: "http://alert-logger:9099/alerts"
+        send_resolved: true

@@ -1,0 +1,70 @@
+groups:
+  - name: edxso-availability-and-jobs
+    rules:
+      - alert: SyntheticGenerateCheckFailing
+        expr: edxso_synthetic_generate_success == 0 or absent(edxso_synthetic_generate_success)
+        for: 2m
+        labels:
+          severity: critical
+          category: incident
+        annotations:
+          summary: "Synthetic Playwright Generate check has failed for 2 minutes"
+          description: "End-to-end browser check could not log in and create a job via the deployed frontend. This catches client-side API URL regressions (such as calling localhost) that keep server error rates flat."
+
+      - alert: HighJobFailureRate
+        expr: |
+          (
+            sum(rate(edxso_worker_jobs_completed_total{outcome="failed_final"}[5m]))
+            /
+            clamp_min(sum(rate(edxso_worker_jobs_completed_total{outcome=~"succeeded|failed_final"}[5m])), 0.001)
+          ) > 0.20
+          and sum(rate(edxso_worker_jobs_completed_total{outcome=~"succeeded|failed_final"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: reliability
+        annotations:
+          summary: "Job failure rate exceeds 20%"
+          description: "More than 20% of completed generation jobs failed permanently over the last 5 minutes."
+
+      - alert: WorkerHeartbeatMissing
+        expr: absent(edxso_worker_heartbeat_timestamp_seconds) or (time() - max(edxso_worker_heartbeat_timestamp_seconds) > 60)
+        for: 1m
+        labels:
+          severity: critical
+          category: reliability
+        annotations:
+          summary: "Worker heartbeat missing for >60 seconds"
+          description: "No generation worker has emitted a recent heartbeat. Jobs may stall in the queue."
+
+      - alert: QueueBacklogGrowing
+        expr: edxso_queue_length > 20 and deriv(edxso_queue_length[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          category: capacity
+        annotations:
+          summary: "Generation queue backlog is growing (>20 jobs)"
+          description: "RQ queue length exceeded 20 and is trending upward. Consider scaling worker replicas."
+
+  - name: edxso-security
+    rules:
+      - alert: RepeatedAuthFailures401_403
+        expr: sum(increase(edxso_auth_failures_total[5m])) > 15
+        for: 1m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Repeated 401/403 responses detected"
+          description: "More than 15 authentication or authorization failures occurred within 5 minutes. Possible credential stuffing or IDOR probing."
+
+      - alert: AbnormalRequestVolume
+        expr: sum(rate(edxso_http_requests_total[2m])) > 20
+        for: 2m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Abnormal HTTP request volume (>20 req/s)"
+          description: "Sustained request rate exceeds normal baseline. Check for scraping, abusive clients, or active load testing."

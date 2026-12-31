@@ -1,0 +1,73 @@
+{
+  "title": "EDXSO Overview - Jobs, Reliability & Security",
+  "uid": "edxso-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Synthetic Generate Check",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "edxso_synthetic_generate_success", "legendFormat": "status" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "FAILING", "color": "red" }, "1": { "text": "OK", "color": "green" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Queue Length",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "edxso_queue_length", "legendFormat": "queued" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Worker Heartbeat Age (s)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "time() - max(edxso_worker_heartbeat_timestamp_seconds)", "legendFormat": "age_s" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "401/403 Failures (5m)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "sum(increase(edxso_auth_failures_total[5m])) or vector(0)", "legendFormat": "auth_failures" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Request Rate (req/s)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 4 },
+      "targets": [{ "expr": "sum by (status_code) (rate(edxso_http_requests_total[1m]))", "legendFormat": "HTTP {{status_code}}" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "API p95 Latency (s)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 4 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le) (rate(edxso_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95" }]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Jobs Completed by Outcome",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 11 },
+      "targets": [{ "expr": "sum by (outcome) (rate(edxso_worker_jobs_completed_total[5m]))", "legendFormat": "{{outcome}}" }]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Credit Ledger Operations",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 11 },
+      "targets": [{ "expr": "sum by (entry_type) (rate(edxso_credits_operations_total[5m]))", "legendFormat": "{{entry_type}}" }]
+    }
+  ]
+}

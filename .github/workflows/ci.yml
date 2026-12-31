@@ -1,0 +1,134 @@
+name: CI & Security Gates
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  secret-scan:
+    name: Gitleaks Secret Scan (BLOCKING)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:latest \
+            detect --source=/repo --config=/repo/.gitleaks.toml --verbose --redact
+
+  web-bundle-gate:
+    name: Frontend Build & Localhost Gate (BLOCKING)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build and verify no localhost/secrets in production bundle
+        working-directory: web
+        run: node build.js
+
+  tests-and-authz:
+    name: Unit, Credit, Authz & RLS Tests (BLOCKING)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: edxso
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: change_me_postgres_owner
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d edxso"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_ADMIN_URL: postgresql://postgres:change_me_postgres_owner@127.0.0.1:5432/edxso
+      DATABASE_URL: postgresql://app_user:change_me_app_user_pw@127.0.0.1:5432/edxso
+      DATABASE_WORKER_URL: postgresql://worker_user:change_me_worker_user_pw@127.0.0.1:5432/edxso
+      POSTGRES_APP_PASSWORD: change_me_app_user_pw
+      POSTGRES_WORKER_PASSWORD: change_me_worker_user_pw
+      REDIS_URL: redis://127.0.0.1:6379/0
+      JWT_SECRET_KEY: test-secret-key-for-unit-tests-only
+      TEST_FAILURE_SWITCH_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt -r app/requirements-dev.txt
+      - name: Run DB migrations and seed synthetic users
+        run: |
+          python -m app.db.migrate
+          python -m app.db.seed
+      - name: Run pytest (includes credit ledger, authz, FORCE RLS, bundle gate)
+        run: pytest -v
+
+  dependency-audit:
+    name: pip-audit Dependency Scan (WARN on lower, report JSON)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: pip install pip-audit
+      - name: Run pip-audit on app dependencies
+        continue-on-error: true
+        run: pip-audit -r app/requirements.txt --format json --output pip-audit-report.json
+      - name: Upload pip-audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: pip-audit-report.json
+          if-no-files-found: ignore
+
+  container-image-scan:
+    name: Trivy Image Scan (BLOCK CRITICAL fixable, WARN lower)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t edxso-api:ci -f app/Dockerfile .
+      - name: Build Worker image
+        run: docker build -t edxso-worker:ci -f worker/Dockerfile .
+      - name: Trivy WARN pass (HIGH/MEDIUM/LOW)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            image --severity HIGH,MEDIUM,LOW --exit-code 0 edxso-api:ci
+      - name: Trivy BLOCK pass (CRITICAL with fix available) - API
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 edxso-api:ci
+      - name: Trivy BLOCK pass (CRITICAL with fix available) - Worker
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 edxso-worker:ci

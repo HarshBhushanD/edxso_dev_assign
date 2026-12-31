@@ -1,0 +1,212 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-edxso}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-change_me_postgres_owner}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-edxso}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    image: edxso-api:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+    environment:
+      DATABASE_ADMIN_URL: postgresql://${POSTGRES_SUPERUSER:-postgres}:${POSTGRES_SUPERUSER_PASSWORD:-change_me_postgres_owner}@postgres:5432/${POSTGRES_DB:-edxso}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-change_me_app_user_pw}
+      POSTGRES_WORKER_PASSWORD: ${POSTGRES_WORKER_PASSWORD:-change_me_worker_user_pw}
+      SEED_ALICE_EMAIL: ${SEED_ALICE_EMAIL:-alice@example.com}
+      SEED_ALICE_PASSWORD: ${SEED_ALICE_PASSWORD:-change_me_alice_demo}
+      SEED_ALICE_CREDITS: ${SEED_ALICE_CREDITS:-100}
+      SEED_BOB_EMAIL: ${SEED_BOB_EMAIL:-bob@example.com}
+      SEED_BOB_PASSWORD: ${SEED_BOB_PASSWORD:-change_me_bob_demo}
+      SEED_BOB_CREDITS: ${SEED_BOB_CREDITS:-100}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-change_me_admin_demo}
+      SEED_ADMIN_CREDITS: ${SEED_ADMIN_CREDITS:-500}
+      SEED_PROBE_EMAIL: ${SEED_PROBE_EMAIL:-probe@example.com}
+      SEED_PROBE_PASSWORD: ${SEED_PROBE_PASSWORD:-change_me_probe_demo}
+      SEED_PROBE_CREDITS: ${SEED_PROBE_CREDITS:-10000}
+    command: ["sh", "-c", "python -m app.db.migrate && python -m app.db.seed"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: edxso-api:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql://app_user:${POSTGRES_APP_PASSWORD:-change_me_app_user_pw}@postgres:5432/${POSTGRES_DB:-edxso}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-generation}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change_me_dev_jwt_secret_key_replace_in_prod}
+      JOB_MAX_RETRIES: ${JOB_MAX_RETRIES:-2}
+      TEST_FAILURE_SWITCH_ENABLED: ${TEST_FAILURE_SWITCH_ENABLED:-false}
+      RESULT_STORAGE_DIR: /var/lib/edxso/results
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    volumes:
+      - results:/var/lib/edxso/results
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    image: edxso-worker:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_WORKER_URL: postgresql://worker_user:${POSTGRES_WORKER_PASSWORD:-change_me_worker_user_pw}@postgres:5432/${POSTGRES_DB:-edxso}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-generation}
+      JOB_SLEEP_MIN_SECONDS: ${JOB_SLEEP_MIN_SECONDS:-30}
+      JOB_SLEEP_MAX_SECONDS: ${JOB_SLEEP_MAX_SECONDS:-90}
+      TEST_FAILURE_SWITCH_ENABLED: ${TEST_FAILURE_SWITCH_ENABLED:-false}
+      RESULT_STORAGE_DIR: /var/lib/edxso/results
+      WORKER_METRICS_PORT: "9101"
+    volumes:
+      - results:/var/lib/edxso/results
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  reconciler:
+    image: edxso-worker:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    command: ["python", "-m", "worker.reconciler"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_WORKER_URL: postgresql://worker_user:${POSTGRES_WORKER_PASSWORD:-change_me_worker_user_pw}@postgres:5432/${POSTGRES_DB:-edxso}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-generation}
+      RECONCILER_INTERVAL_SECONDS: ${RECONCILER_INTERVAL_SECONDS:-15}
+      ENQUEUE_GRACE_SECONDS: ${ENQUEUE_GRACE_SECONDS:-30}
+      JOB_STALE_TIMEOUT_SECONDS: ${JOB_STALE_TIMEOUT_SECONDS:-180}
+      RECONCILER_METRICS_PORT: "9102"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nginx:
+    image: edxso-nginx:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: infra/nginx/Dockerfile
+      args:
+        WEB_API_BASE_URL: ${WEB_API_BASE_URL:-}
+        ALLOW_UNSAFE_BUNDLE: ${ALLOW_UNSAFE_BUNDLE:-false}
+    ports:
+      - "8080:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - api
+      - worker
+      - reconciler
+    restart: unless-stopped
+
+  alert-logger:
+    image: python:3.12-slim
+    command: ["python", "/opt/alert-logger.py"]
+    volumes:
+      - ./alertmanager/alert-logger.py:/opt/alert-logger.py:ro
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    depends_on:
+      - alert-logger
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.6.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change_me_grafana_pw}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  synthetic-probe:
+    image: edxso-synthetic-probe:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: synthetic/Dockerfile
+    profiles: ["synthetic"]
+    environment:
+      SYNTHETIC_TARGET_URL: ${SYNTHETIC_TARGET_URL:-http://nginx:8080}
+      SYNTHETIC_USER_EMAIL: ${SYNTHETIC_USER_EMAIL:-probe@example.com}
+      SYNTHETIC_USER_PASSWORD: ${SYNTHETIC_USER_PASSWORD:-change_me_probe_demo}
+      SYNTHETIC_CHECK_INTERVAL_SECONDS: ${SYNTHETIC_CHECK_INTERVAL_SECONDS:-60}
+      SYNTHETIC_METRICS_PORT: "9103"
+    depends_on:
+      nginx:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  results:
+  promdata:
+  grafanadata:

@@ -1,0 +1,29 @@
+title = "EDXSO DevSecOps Assignment Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "edxso-jwt-secret-assignment"
+description = "Potential hardcoded JWT secret in source code"
+regex = '''(?i)jwt_secret_key\s*=\s*["']?[a-zA-Z0-9+/=_\-]{20,}["']?'''
+keywords = ["jwt_secret_key"]
+
+[[rules]]
+id = "edxso-postgres-uri-with-real-password"
+description = "Postgres URI with non-placeholder password"
+regex = '''postgresql(?:\+\w+)?://[^:\s]+:[^@\s$]+@'''
+keywords = ["postgresql"]
+
+[allowlist]
+description = "Allow only explicit placeholder strings and unit-test dummy docs/tests"
+paths = [
+  '''^docs/''',
+  '''^tests/''',
+]
+regexes = [
+  '''change_me_[a-z0-9_]+''',
+  '''replace_with_32_byte_random_secret_before_deploy''',
+  '''test-secret-key-for-unit-tests-only''',
+  '''\$\{[A-Z0-9_]+(?::-[^}]*)?\}''',
+]
